@@ -1,56 +1,95 @@
 import { streamText, UIMessage, convertToModelMessages, tool, InferUITools, UIDataTypes, stepCountIs } from "ai";
 import { openai } from "@ai-sdk/openai";
 import { z } from "zod";
-import { searchDocuments } from "@/lib/search";
+import { searchDocuments, getLatestDocumentFilename, getDocumentOverview } from "@/lib/search";
 
-const tools = {
+// Schema for TypeScript exports
+const dummyTools = {
     searchKnowledgeBase: tool({
         description: "Search the knowledge base for relevant information",
         inputSchema: z.object({
             query: z.string().describe("The search query to find relevent documents"),
         }),
-        execute: async ({ query }) => {
-            try{
-                const results = await searchDocuments(query, 3, 0.5);
-                if(results.length === 0){
-                    return 'No relevant documents found';
-                }
-                const formattedResults = results.map((r, i) => `[${i+1}] ${r.content}`).join("\n\n");
-                return formattedResults;
-            }
-            catch(error){
-                console.error("Error searching knowledge base: ", error);
-                return {
-                    success: false,
-                    error: "Failed to search knowledge base",
-                }
-            }
-        }
+        execute: async () => ""
+    }),
+    getLatestDocumentOverview: tool({
+        description: "Retrieve the first few chunks of the document",
+        inputSchema: z.object({}),
+        execute: async () => ""
     })
-}
+};
 
-export type ChatTools = InferUITools<typeof tools>;
+export type ChatTools = InferUITools<typeof dummyTools>;
 export type ChatMessage = UIMessage<never, UIDataTypes, ChatTools>;
 
-
 export async function POST(request: Request) {
-    try{
-    const { messages } : { messages: ChatMessage[] } = await request.json();
+    try {
+        const { messages, filename } : { messages: ChatMessage[], filename?: string } = await request.json();
 
-    const result = streamText({
-        model: openai("gpt-4.1-mini"),
-        messages: convertToModelMessages(messages),
-        tools,
-        system: `You are a helpful assistant with access to a knowledge base. 
-          When users ask questions, search the knowledge base for relevant information.
-          Always search before answering if the question might relate to uploaded documents.
-          Base your answers on the search results when available. Give concise answers that correctly answer what the user is asking for. Do not flood them with all the information from the search results.`,
-      stopWhen: stepCountIs(2),
-    })
+        const tools = {
+            searchKnowledgeBase: tool({
+                description: "Search the knowledge base for relevant information",
+                inputSchema: z.object({
+                    query: z.string().describe("The search query to find relevent documents"),
+                }),
+                execute: async ({ query }) => {
+                    try {
+                        const results = await searchDocuments(query, 3, 0.25, filename);
+                        if (results.length === 0) {
+                            return 'No relevant documents found';
+                        }
+                        const formattedResults = results.map((r, i) => `[${i+1}] ${r.content}`).join("\n\n");
+                        return formattedResults;
+                    } catch (error) {
+                        console.error("Error searching knowledge base: ", error);
+                        return {
+                            success: false,
+                            error: "Failed to search knowledge base",
+                        };
+                    }
+                }
+            }),
+            getLatestDocumentOverview: tool({
+                description: "Retrieve the first few chunks of the document to get an overview, summary, or introduction when the user asks to summarize it or asks what it is about.",
+                inputSchema: z.object({}),
+                execute: async () => {
+                    try {
+                        const docFilename = filename || (await getLatestDocumentFilename());
+                        if (!docFilename) {
+                            return 'No documents have been uploaded yet.';
+                        }
+                        const chunks = await getDocumentOverview(docFilename, 30);
+                        if (chunks.length === 0) {
+                            return `No content found for document "${docFilename}".`;
+                        }
+                        const formattedResults = chunks.map((c, i) => `[Chunk ${i+1}] ${c.content}`).join("\n\n");
+                        return `Document Name: "${docFilename}"\n\nContent:\n${formattedResults}`;
+                    } catch (error) {
+                        console.error("Error retrieving document overview: ", error);
+                        return {
+                            success: false,
+                            error: "Failed to retrieve document overview",
+                        };
+                    }
+                }
+            })
+        };
 
-    return result.toUIMessageStreamResponse();
-} catch(error){
-    console.log("Error streaming chat completion: ", error);
-    return new Response("Failed to stream chat completion", {status: 500});
-}
+        const result = streamText({
+            model: openai("gpt-4o-mini"),
+            messages: convertToModelMessages(messages),
+            tools,
+            system: `You are a helpful assistant with access to a knowledge base containing uploaded documents/PDFs.
+              Assume that a document has already been uploaded to the knowledge base.
+              When users ask general questions about "the document", "the PDF", "the file", "the upload", or ask you to summarize, explain, or tell them what it is about, you MUST use the getLatestDocumentOverview tool to retrieve the beginning of the document first.
+              When users ask specific questions, search the knowledge base for relevant information using the searchKnowledgeBase tool.
+              Base your answers on the retrieved search/overview results. Give concise answers that correctly answer what the user is asking for.`,
+            stopWhen: stepCountIs(2),
+        });
+
+        return result.toUIMessageStreamResponse();
+    } catch(error) {
+        console.log("Error streaming chat completion: ", error);
+        return new Response("Failed to stream chat completion", {status: 500});
+    }
 }

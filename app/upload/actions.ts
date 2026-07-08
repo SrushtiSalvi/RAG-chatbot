@@ -12,7 +12,6 @@ export async function processPdfFile(formData: FormData) {
     const file = formData.get("pdf") as File;
 
     // Convert File to Buffer and extract text
-    const bytes = await file.arrayBuffer();
     const buffer = Buffer.from(await file.arrayBuffer());
 
     // 🧠 Extract text with pdf-parse-fixed
@@ -33,6 +32,7 @@ export async function processPdfFile(formData: FormData) {
     const records = chunks.map((chunk, index) => ({
       content: chunk,
       embedding: embeddings[index],
+      filename: file.name,
     }));
 
     await db.insert(documents).values(records);
@@ -47,5 +47,15 @@ export async function processPdfFile(formData: FormData) {
       success: false,
       error: "Failed to process PDF",
     };
+  }
+}
+
+export async function getUploadedFilesAction() {
+  try {
+    const { getUploadedFiles } = await import("@/lib/search");
+    return await getUploadedFiles();
+  } catch (error) {
+    console.error("Failed to get uploaded files:", error);
+    return [];
   }
 }

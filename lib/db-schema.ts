@@ -4,6 +4,7 @@ export const documents = pgTable("documents", {
     id: serial("id").primaryKey(),
     content: text("content").notNull(),
     embedding: vector("embeddings", {dimensions: 1536}),
+    filename: text("filename"),
 }, (table) => [
     index("embeddingIndex").using(
 
