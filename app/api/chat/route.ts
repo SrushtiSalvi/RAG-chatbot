@@ -25,16 +25,20 @@ export type ChatMessage = UIMessage<never, UIDataTypes, ChatTools>;
 export async function POST(request: Request) {
     try {
         const { messages, filename } : { messages: ChatMessage[], filename?: string } = await request.json();
+        const activeFilename = filename?.trim() ? filename : undefined;
+        const activeDocumentContext = activeFilename
+            ? `The active document for this conversation is "${activeFilename}". Treat it as the only relevant knowledge source for this conversation. Do not mix in information from other uploaded files.`
+            : "No specific document is selected for this conversation.";
 
         const tools = {
             searchKnowledgeBase: tool({
-                description: "Search the knowledge base for relevant information",
+                description: "Search the knowledge base for relevant information from the active document only",
                 inputSchema: z.object({
                     query: z.string().describe("The search query to find relevent documents"),
                 }),
                 execute: async ({ query }) => {
                     try {
-                        const results = await searchDocuments(query, 3, 0.25, filename);
+                        const results = await searchDocuments(query, 3, 0.25, activeFilename);
                         if (results.length === 0) {
                             return 'No relevant documents found';
                         }
@@ -54,7 +58,7 @@ export async function POST(request: Request) {
                 inputSchema: z.object({}),
                 execute: async () => {
                     try {
-                        const docFilename = filename || (await getLatestDocumentFilename());
+                        const docFilename = activeFilename || (await getLatestDocumentFilename());
                         if (!docFilename) {
                             return 'No documents have been uploaded yet.';
                         }
@@ -81,6 +85,7 @@ export async function POST(request: Request) {
             tools,
             system: `You are a helpful assistant with access to a knowledge base containing uploaded documents/PDFs.
               Assume that a document has already been uploaded to the knowledge base.
+              ${activeDocumentContext}
               When users ask general questions about "the document", "the PDF", "the file", "the upload", or ask you to summarize, explain, or tell them what it is about, you MUST use the getLatestDocumentOverview tool to retrieve the beginning of the document first.
               When users ask specific questions, search the knowledge base for relevant information using the searchKnowledgeBase tool.
               Base your answers on the retrieved search/overview results. Give concise answers that correctly answer what the user is asking for.`,

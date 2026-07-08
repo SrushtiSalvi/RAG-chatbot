@@ -1,7 +1,8 @@
 "use client";
 
-import { Fragment, useState, useEffect } from "react";
+import { Fragment, useMemo, useRef, useState, useEffect } from "react";
 import { useChat } from "@ai-sdk/react";
+import { DefaultChatTransport } from "ai";
 import Link from "next/link";
 import { getUploadedFilesAction } from "@/app/upload/actions";
 import {
@@ -13,7 +14,6 @@ import {
   Database,
   Trash2,
   Sparkles,
-  ArrowLeft
 } from "lucide-react";
 import {
   Conversation,
@@ -37,13 +37,25 @@ export default function RAGChatBot() {
   const [files, setFiles] = useState<string[]>([]);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [isLoadingFiles, setIsLoadingFiles] = useState(true);
+  const previousSelectedFileRef = useRef<string | null>(null);
 
-  // Initialize useChat with filename filter passed in the request body
-  const { messages, sendMessage, status, setMessages } = useChat({
-    body: {
-      filename: selectedFile || undefined
-    }
+  const transport = useMemo(
+    () =>
+      new DefaultChatTransport({
+        api: "/api/chat",
+        body: {
+          filename: selectedFile || undefined,
+        },
+      }),
+    [selectedFile]
+  );
+
+  // Initialize useChat with the active file scoped to each chat instance.
+  const { messages, sendMessage, status, setMessages, stop } = useChat({
+    id: selectedFile ?? "default-chat",
+    transport,
   });
+  const latestMessagesRef = useRef(messages);
 
   // Fetch uploaded files on mount
   useEffect(() => {
@@ -64,12 +76,30 @@ export default function RAGChatBot() {
     loadFiles();
   }, []);
 
-  // Load chat history from localStorage when the selected file changes
   useEffect(() => {
+    latestMessagesRef.current = messages;
+  }, [messages]);
+
+  // Load chat history from localStorage when the selected file changes.
+  useEffect(() => {
+    const previousFile = previousSelectedFileRef.current;
+    const currentMessages = latestMessagesRef.current;
+
+    if (previousFile && previousFile !== selectedFile) {
+      if (currentMessages.length > 0) {
+        localStorage.setItem(`chat-history-${previousFile}`, JSON.stringify(currentMessages));
+      }
+    }
+
+    previousSelectedFileRef.current = selectedFile;
+    stop();
+    setMessages([]);
+    setInput("");
+
     if (!selectedFile) {
-      setMessages([]);
       return;
     }
+
     const saved = localStorage.getItem(`chat-history-${selectedFile}`);
     if (saved) {
       try {
@@ -78,12 +108,10 @@ export default function RAGChatBot() {
         console.error("Failed to parse saved chat history:", e);
         setMessages([]);
       }
-    } else {
-      setMessages([]);
     }
-  }, [selectedFile, setMessages]);
+  }, [selectedFile, setMessages, stop]);
 
-  // Save chat history to localStorage when messages change
+  // Save chat history to localStorage when messages change.
   useEffect(() => {
     if (selectedFile && messages.length > 0) {
       localStorage.setItem(`chat-history-${selectedFile}`, JSON.stringify(messages));
@@ -180,7 +208,7 @@ export default function RAGChatBot() {
                   </div>
                   <div className="flex items-center gap-1">
                     {hasSavedChat && (
-                      <MessageSquare className="w-3.5 h-3.5 text-slate-500" title="Has conversation history" />
+                      <MessageSquare className="w-3.5 h-3.5 text-slate-500" />
                     )}
                     <ChevronRight className={`w-3.5 h-3.5 opacity-50 shrink-0 ${active ? "text-violet-400 opacity-100" : ""}`} />
                   </div>
@@ -233,7 +261,7 @@ export default function RAGChatBot() {
                         <Sparkles className="w-5 h-5" />
                       </div>
                       <h3 className="text-base font-semibold text-slate-200">
-                        Chatting with "{selectedFile}"
+                        Chatting with {selectedFile}
                       </h3>
                       <p className="text-xs text-slate-400 leading-relaxed">
                         Start asking questions about the document. The chatbot will retrieve details from the PDF vector store to formulate answers.
@@ -305,7 +333,7 @@ export default function RAGChatBot() {
                 Welcome to RAG Chatbot Workspace
               </h1>
               <p className="text-sm text-slate-400 leading-relaxed">
-                Select an uploaded PDF from the sidebar to view its conversation history or start a new conversation. If you haven't uploaded any documents, click below to get started.
+                Select an uploaded PDF from the sidebar to view its conversation history or start a new conversation. If you have not uploaded any documents, click below to get started.
               </p>
             </div>
             <div className="flex gap-3">
